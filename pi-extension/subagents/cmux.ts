@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 
 const execFileAsync = promisify(execFile);
 
-export type MuxBackend = "cmux" | "tmux" | "zellij";
+export type MuxBackend = "cmux" | "tmux" | "zellij" | "wezterm";
 
 const commandAvailability = new Map<string, boolean>();
 
@@ -29,7 +29,7 @@ function hasCommand(command: string): boolean {
 
 function muxPreference(): MuxBackend | null {
   const pref = (process.env.PI_SUBAGENT_MUX ?? "").trim().toLowerCase();
-  if (pref === "cmux" || pref === "tmux" || pref === "zellij") return pref;
+  if (pref === "cmux" || pref === "tmux" || pref === "zellij" || pref === "wezterm") return pref;
   return null;
 }
 
@@ -45,6 +45,10 @@ function isZellijRuntimeAvailable(): boolean {
   return !!(process.env.ZELLIJ || process.env.ZELLIJ_SESSION_NAME) && hasCommand("zellij");
 }
 
+function isWeztermRuntimeAvailable(): boolean {
+  return !!process.env.WEZTERM_UNIX_SOCKET && hasCommand("wezterm");
+}
+
 export function isCmuxAvailable(): boolean {
   return isCmuxRuntimeAvailable();
 }
@@ -57,14 +61,20 @@ export function isZellijAvailable(): boolean {
   return isZellijRuntimeAvailable();
 }
 
+export function isWeztermAvailable(): boolean {
+  return isWeztermRuntimeAvailable();
+}
+
 export function getMuxBackend(): MuxBackend | null {
   const pref = muxPreference();
   if (pref === "cmux") return isCmuxRuntimeAvailable() ? "cmux" : null;
   if (pref === "tmux") return isTmuxRuntimeAvailable() ? "tmux" : null;
   if (pref === "zellij") return isZellijRuntimeAvailable() ? "zellij" : null;
+  if (pref === "wezterm") return isWeztermRuntimeAvailable() ? "wezterm" : null;
 
   if (isCmuxRuntimeAvailable()) return "cmux";
   if (isTmuxRuntimeAvailable()) return "tmux";
+  if (isWeztermRuntimeAvailable()) return "wezterm";
   if (isZellijRuntimeAvailable()) return "zellij";
   return null;
 }
@@ -84,7 +94,10 @@ export function muxSetupHint(): string {
   if (pref === "zellij") {
     return "Start pi inside zellij (`zellij --session pi`, then run `pi`).";
   }
-  return "Start pi inside cmux (`cmux pi`), tmux (`tmux new -A -s pi 'pi'`), or zellij (`zellij --session pi`, then run `pi`).";
+  if (pref === "wezterm") {
+    return "Start pi inside wezterm (open a wezterm terminal, then run `pi`).";
+  }
+  return "Start pi inside cmux (`cmux pi`), tmux (`tmux new -A -s pi 'pi'`), zellij (`zellij --session pi`, then run `pi`), or wezterm.";
 }
 
 function requireMuxBackend(): MuxBackend {
@@ -123,6 +136,10 @@ function tailLines(text: string, lines: number): string {
 
 function zellijPaneId(surface: string): string {
   return surface.startsWith("pane:") ? surface.slice("pane:".length) : surface;
+}
+
+function weztermPaneId(surface: string): string {
+  return surface.startsWith("wezterm:") ? surface.slice("wezterm:".length) : surface;
 }
 
 function zellijEnv(surface?: string): NodeJS.ProcessEnv {
@@ -223,6 +240,31 @@ export function createSurfaceSplit(
     return pane;
   }
 
+  if (backend === "wezterm") {
+    const dirMap = { left: "--left", right: "--right", up: "--top", down: "--bottom" };
+    const args = ["cli", "split-pane", dirMap[direction], "--cwd", process.cwd()];
+    if (fromSurface) {
+      args.push("--pane-id", weztermPaneId(fromSurface));
+    }
+
+    const paneId = execFileSync("wezterm", args, { encoding: "utf8" }).trim();
+    if (!paneId || !/^\d+$/.test(paneId)) {
+      throw new Error(`Unexpected wezterm split-pane output: ${paneId || "(empty)"}`);
+    }
+
+    const surface = `wezterm:${paneId}`;
+
+    try {
+      execFileSync("wezterm", ["cli", "set-tab-title", "--pane-id", paneId, name], {
+        encoding: "utf8",
+      });
+    } catch {
+      // Optional.
+    }
+
+    return surface;
+  }
+
   // zellij
   const directionArg = direction === "left" || direction === "right" ? "right" : "down";
   const tokenPath = join(
@@ -300,6 +342,15 @@ export function renameCurrentTab(title: string): void {
     return;
   }
 
+  if (backend === "wezterm") {
+    const paneId = process.env.WEZTERM_PANE;
+    if (!paneId) throw new Error("WEZTERM_PANE not set");
+    execFileSync("wezterm", ["cli", "set-tab-title", "--pane-id", paneId, title], {
+      encoding: "utf8",
+    });
+    return;
+  }
+
   zellijActionSync(["rename-tab", title]);
 }
 
@@ -334,6 +385,15 @@ export function renameWorkspace(title: string): void {
     return;
   }
 
+  if (backend === "wezterm") {
+    try {
+      execFileSync("wezterm", ["cli", "rename-workspace", title], { encoding: "utf8" });
+    } catch {
+      // rename-workspace may not be available in all wezterm versions.
+    }
+    return;
+  }
+
   zellijActionSync(["rename-session", title]);
 }
 
@@ -353,6 +413,14 @@ export function sendCommand(surface: string, command: string): void {
   if (backend === "tmux") {
     execFileSync("tmux", ["send-keys", "-t", surface, "-l", command], { encoding: "utf8" });
     execFileSync("tmux", ["send-keys", "-t", surface, "Enter"], { encoding: "utf8" });
+    return;
+  }
+
+  if (backend === "wezterm") {
+    const paneId = weztermPaneId(surface);
+    execFileSync("wezterm", ["cli", "send-text", "--pane-id", paneId, "--no-paste", command + "\n"], {
+      encoding: "utf8",
+    });
     return;
   }
 
@@ -380,6 +448,14 @@ export function readScreen(surface: string, lines = 50): string {
         encoding: "utf8",
       },
     );
+  }
+
+  if (backend === "wezterm") {
+    const paneId = weztermPaneId(surface);
+    const raw = execFileSync("wezterm", ["cli", "get-text", "--pane-id", paneId], {
+      encoding: "utf8",
+    });
+    return tailLines(raw, lines);
   }
 
   const tmpPath = join(
@@ -421,6 +497,14 @@ export async function readScreenAsync(surface: string, lines = 50): Promise<stri
     return stdout;
   }
 
+  if (backend === "wezterm") {
+    const paneId = weztermPaneId(surface);
+    const { stdout } = await execFileAsync("wezterm", ["cli", "get-text", "--pane-id", paneId], {
+      encoding: "utf8",
+    });
+    return tailLines(stdout, lines);
+  }
+
   const tmpPath = join(
     tmpdir(),
     `pi-subagent-zellij-screen-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`,
@@ -451,6 +535,15 @@ export function closeSurface(surface: string): void {
 
   if (backend === "tmux") {
     execFileSync("tmux", ["kill-pane", "-t", surface], { encoding: "utf8" });
+    return;
+  }
+
+  if (backend === "wezterm") {
+    const paneId = weztermPaneId(surface);
+    // wezterm cli has no direct close-pane command; send exit to terminate the shell.
+    execFileSync("wezterm", ["cli", "send-text", "--pane-id", paneId, "--no-paste", "exit\n"], {
+      encoding: "utf8",
+    });
     return;
   }
 

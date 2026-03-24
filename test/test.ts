@@ -14,7 +14,7 @@ import {
   mergeNewEntries,
 } from "../pi-extension/subagents/session.ts";
 
-import { shellEscape, isCmuxAvailable } from "../pi-extension/subagents/cmux.ts";
+import { shellEscape, isCmuxAvailable, isWeztermAvailable } from "../pi-extension/subagents/cmux.ts";
 
 // --- Helpers ---
 
@@ -274,6 +274,14 @@ describe("cmux.ts", () => {
     it("returns boolean based on CMUX_SOCKET_PATH", () => {
       // Can't easily mock env in node:test, just verify it returns a boolean
       const result = isCmuxAvailable();
+      assert.equal(typeof result, "boolean");
+    });
+  });
+
+  describe("isWeztermAvailable", () => {
+    it("returns boolean based on WEZTERM_UNIX_SOCKET", () => {
+      // Can't easily mock env in node:test, just verify it returns a boolean
+      const result = isWeztermAvailable();
       assert.equal(typeof result, "boolean");
     });
   });
